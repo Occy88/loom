@@ -1,0 +1,51 @@
+{
+  "name": "@loom/engine",
+  "version": "0.1.0",
+  "description": "A data-driven game engine where games are defined as data, not code. DSL-first ECS engine with React + Skia rendering.",
+  "private": false,
+  "license": "MIT",
+  "main": "src/index.tsx",
+  "types": "src/index.tsx",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src/"
+  },
+  "dependencies": {
+    "bitecs": "^0.3.40",
+    "mitt": "^3.0.1",
+    "zod": "^3.25.71",
+    "zustand": "^5.0.0",
+    "gl-matrix": "^3.4.3"
+  },
+  "peerDependencies": {
+    "@shopify/react-native-skia": ">=1.0.0",
+    "react": ">=18.0.0",
+    "react-native": ">=0.72.0",
+    "react-native-gesture-handler": ">=2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@shopify/react-native-skia": { "optional": false },
+    "react-native": { "optional": false },
+    "react-native-gesture-handler": { "optional": false }
+  },
+  "devDependencies": {
+    "vitest": "^3.0.0",
+    "typescript": "^5.6.0",
+    "@types/react": "^18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Occy88/loom.git"
+  },
+  "keywords": [
+    "game-engine",
+    "ecs",
+    "dsl",
+    "react",
+    "skia",
+    "data-driven",
+    "cross-platform"
+  ]
+}
