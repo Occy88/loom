@@ -2,34 +2,182 @@
 
 A game engine where games are data, not code.
 
-Loom is a data-driven ECS engine that brings together React's component model, a declarative DSL, and GPU-accelerated Skia rendering into a single coherent runtime. Define your game as schemas and configuration — Loom weaves it into a running application.
+Loom is a data-driven ECS engine that seamlessly integrates React's component model with a declarative DSL and GPU-accelerated Skia rendering. Unlike engines like Godot that produce blurry WebGL overlays when rendering web components, Loom renders through React + Skia — UI components are real React components, composable and native, living in the same render tree as game elements without seams.
 
-## Why Loom?
-
-Engines like Godot and Unity are tools for *building* games — you write code, compile, ship. Loom is a **runtime that executes game definitions**. The game *is* the data.
-
-This matters because:
+Define your game as schemas and configuration — Loom weaves it into a running application.
 
 - **Ship games without deploying code.** Define entities, components, rules, and UI as configuration. Store it in a database. Change it live.
-- **React-native rendering.** Unlike traditional game engines that fight the browser or produce blurry WebGL overlays, Loom renders through React + Skia. UI components are real React components — composable, styleable, accessible. Game elements and interface elements live in the same render tree without seams.
-- **Cross-platform from one definition.** A game defined in Loom runs on web, iOS, and Android from the same state stream. The server sends state; every client renders it natively.
-- **Server-authoritative by design.** The architecture separates input (commands/intents) from state mutation (server-side) from rendering (client). This isn't bolted on — it's the core data flow.
+- **React-native rendering.** Game elements and interface elements share the same component-driven render tree. No foreign widget layers, no blurry overlays.
+- **Cross-platform from one definition.** Web, iOS, and Android from the same state stream.
+- **Server-authoritative by design.** Input, state mutation, and rendering are cleanly separated. The client is a renderer, not a game runtime.
 
-## Architecture
+## Core Philosophy
 
-Loom is built on three pillars:
+The architecture is built on three key principles:
 
+1.  **Data-Oriented Logic:** We use a high-performance Entity Component System (`bitecs`) as the single source of truth for all dynamic game state. This separates data (components) from behavior (systems), leading to better performance and more predictable state management.
+
+2.  **Decoupled & Event-Driven:** The high-frequency game logic loop (e.g., 60 FPS) is decoupled from the UI rendering loop. Game logic signals _that_ something has changed via an event, but it does not tell the UI _how_ to render. This is crucial for performance, as the UI only re-renders when necessary.
+
+3.  **Declarative Rendering:** We use React and React Native Skia to describe _what_ the UI should look like based on the current state. The rendering layer _pulls_ data from the game state when it's notified of a change, rather than having data _pushed_ to it on every frame.
+
+---
+
+## High-Level System Architecture
+
+The engine is composed of three primary domains that communicate through central services. This diagram illustrates the two main data flows: the **Client Input Flow** (blue) and the **Server Data Flow** (green).
+
+```mermaid
+graph TD
+    %% Define the invisible outer container that enforces a Left-to-Right master flow
+    subgraph TB
+    direction LR
+
+    %% ZONE A: INPUTS
+    subgraph A_Inputs ["A. Inputs & Triggers"]
+        direction TB
+        ClientInput["Client UI Interaction<br/><i>(e.g., Drag Gesture)</i>"]:::clientFlowStyle
+        Server["Server / External Data"]:::serverFlowStyle
+    end
+
+    %% ZONE B: LOGIC & STATE (Central Engine)
+    subgraph B_Engine ["B. Logic & State"]
+        direction TB
+
+        subgraph ClientPipeline [Client Input Pipeline]
+            direction LR
+            IntentSystem["Intent System"]:::clientFlowStyle
+            CommandRouter["Command Router"]:::clientFlowStyle
+        end
+
+        subgraph ServerPipeline [Server Data Pipeline]
+            direction LR
+            RemoteApply["Entity Update System"]:::serverFlowStyle
+        end
+
+        World["<b>(SSoT)</b><br/>bitecs World"]:::ssoTStyle
+    end
+
+    %% ZONE C: OUTPUT
+    subgraph C_Rendering ["C. Rendering"]
+        direction TB
+        RenderingLogic["Rendering Logic<br/><i>(ReactSkiaAdapter)</i>"]
+        SkiaCanvas["Skia Canvas"]
+    end
+
+    %% SHARED SERVICES (Hubs)
+    EventBus[("Event Bus<br/><i>(mitt)</i>")]:::hubStyle
+    FrameInvalidator[("Frame Invalidator<br/><i>(rAF Coalescer)</i>")]:::hubStyle
+
+    end
+    %% End of the invisible LR container
+
+    %% --- CONNECTIONS ---
+
+    %% FLOW 1: CLIENT INPUT (Blue)
+    ClientInput -- "1a. Publishes 'intent'" --> EventBus
+    EventBus -- "1b. " --> IntentSystem
+    IntentSystem -- "1c. Publishes 'command'" --> EventBus
+    EventBus -- "1d. " --> CommandRouter
+    CommandRouter -- "1e. Mutates State" --> World
+    CommandRouter -- "1f. Requests Invalidation" --> FrameInvalidator
+
+    %% FLOW 2: SERVER DATA (Green)
+    Server -- "2a. Publishes 'server_event'" --> EventBus
+    EventBus -- "2b. " --> RemoteApply
+    RemoteApply -- "2c. Mutates State" --> World
+    RemoteApply -- "2d. Requests Invalidation" --> FrameInvalidator
+
+    %% FLOW 3: THE UNIFIED RENDER STAGE (Orange)
+    FrameInvalidator -- "3a. Publishes 'frame_invalidated'" --> EventBus
+    EventBus -- "3b. Notifies" --> RenderingLogic
+    RenderingLogic -- "3c. Pulls fresh state from" --> World
+    RenderingLogic -- "3d. Renders new frame to" --> SkiaCanvas
+
+    %% Styling
+    classDef hubStyle fill:#F59E0B,stroke:#9A3412,stroke-width:2px,color:#fff
+    classDef clientFlowStyle fill:#2563EB,stroke:#1D4ED8,stroke-width:2px,color:#fff
+    classDef serverFlowStyle fill:#16A34A,stroke:#15803D,stroke-width:2px,color:#fff
+    classDef ssoTStyle fill:#fff,stroke:#3B82F6,stroke-width:4px,color:#000
 ```
-Input & Triggers          Logic & State              Rendering
-─────────────────    ─────────────────────    ──────────────────
-Gestures / Server    bitecs ECS World          React + Skia Canvas
-      │                    │                         │
-  Intents ──► Commands ──► Systems ──► State ──► View Model ──► Frame
-      │                    │                         │
-  Zod-validated      Event Bus (mitt)         RenderableFactory
+
+### Key Architectural Roles
+
+- **ECS Core (Data & Logic):** The heart of the engine.
+
+  - **Game Loop:** A `requestAnimationFrame` loop that drives the simulation pipeline (e.g., physics, animation).
+  - **bitecs ECS World:** A memory-efficient container for all entities and their component data (e.g., `Transform`, `Velocity`). This is the "database" of our game.
+  - **Event-Driven Systems:** Functions that react to events on the bus to mutate ECS state. This is the primary mechanism for changing game state.
+
+- **Central Services (Hub):** The communication and metadata layer.
+
+  - **Event Bus (`mitt`):** A lightweight pub/sub system. It's the "glue" that allows decoupled parts of the engine to communicate without direct dependencies. All data flows, both from client and server, pass through the bus.
+  - **Frame Invalidator:** A critical performance component. Systems request an invalidation when state changes, and the invalidator coalesces these requests into a single `frame_invalidated` event per animation frame. This ensures the UI only re-renders when needed.
+
+- **Declarative Renderer (UI):** The presentation layer, responsible only for display.
+  - **React Components:** Listen for `frame_invalidated` events from the Event Bus. When an event is received, they trigger a re-render.
+  - **Render State Adapter (`RenderStateSystem`):** A "View Model" layer that is called by React during its render phase. It queries the ECS World, transforms raw data into screen-space properties, and provides a clean data structure for React components to consume.
+  - **Skia Canvas:** The final, GPU-accelerated drawing surface that `react-native-skia` uses to render the scene.
+
+---
+
+## Data Flow Diagrams
+
+These diagrams illustrate the two primary data flows in detail.
+
+### Client Input Flow (Intent -> Command)
+
+This is the standard pattern for handling user input. It ensures that UI components remain "dumb" and that all logic is centralized in testable, event-driven systems.
+
+```mermaid
+sequenceDiagram
+    participant UI as UI Component (e.g., Draggable)
+    participant Bus as Event Bus
+    participant IntentSys as IntentSystem
+    participant CommandSys as CommandRouter
+    participant World as ECS World
+    participant Invalidator as Frame Invalidator
+
+    UI->>+Bus: publish('intent', {type: 'MOVE_WIDGET', ...})
+    Bus->>+IntentSys: Receives high-level intent
+    IntentSys->>Bus: publish('entity_command', {action: 'update', ...})
+    Note over IntentSys: Translates intent into a<br/>specific, executable command.
+    deactivate IntentSys
+
+    Bus->>+CommandSys: Receives specific command
+    CommandSys->>World: Mutates Transform component
+    CommandSys->>Invalidator: request()
+    deactivate CommandSys
+    deactivate Bus
 ```
 
-### DSL Layer (Zod Schemas)
+### Server Event Handling Flow
+
+This shows how external data (e.g., from a WebSocket) is processed and applied to the ECS world. The flow is more direct, as the server is considered an authoritative source of truth.
+
+```mermaid
+sequenceDiagram
+    participant Server as Mock Server
+    participant Bus as Event Bus
+    participant ApplySystem as RemoteApplySystem
+    participant World as ECS World
+    participant Invalidator as Frame Invalidator
+
+    activate Server
+    Server->>+Bus: publish('server/entity_update', batch_data)
+    deactivate Server
+
+    Bus->>+ApplySystem: Receives server data
+    ApplySystem->>World: Finds entity and updates<br/>its Transform component
+    ApplySystem->>Invalidator: request()
+    Note over ApplySystem, World: Directly mutates<br/>component data in place.
+    deactivate ApplySystem
+    deactivate Bus
+```
+
+---
+
+## DSL Layer (Zod Schemas)
 
 Every piece of game data flows through validated schemas:
 
@@ -57,15 +205,7 @@ const CameraBlueprint = z.object({
 
 Schemas aren't just validation — they drive the update system. A generic updater walks the schema, finds the right handler for each field type, and applies changes to the ECS world. Add a new component type? Define the schema, register a handler. No engine code changes.
 
-### ECS Core (bitecs)
-
-[bitecs](https://github.com/NateTheGreatt/bitECS) provides the data substrate — struct-of-arrays layout for cache-friendly iteration over thousands of entities. Loom wraps it with:
-
-- **String ID mapping** — public APIs use readable IDs (`"player-1"`), internally mapped to numeric EIDs
-- **Schema-driven CRUD** — create, update, delete entities through validated commands
-- **Query-based systems** — each system operates on entities matching its component signature
-
-### Registry Pattern
+## Registry Pattern
 
 Everything is extensible through registries:
 
@@ -80,35 +220,9 @@ registerUIComponent('HealthBar', {
   component: HealthBarWidget,
   schema: z.object({ entityId: z.string(), maxHp: z.number() }),
 });
-
-// Register a schema handler for a new data type
-schemaHandlerRegistry.register(myCustomSchema, (target, value) => {
-  applyCustomData(target, value);
-});
 ```
 
 Adding a new game = registering new blueprints, components, and UI widgets. The engine core stays untouched.
-
-### Event-Driven Systems
-
-Systems don't call each other — they communicate through an event bus:
-
-```
-User drags widget
-  → publish('intent', { type: 'intent_move_widget', widgetId, position })
-  → IntentSystem translates to command
-  → publish('entity_command', { action: 'update', ... })
-  → CommandRouter validates and routes
-  → publish('ecs_update', { action: 'update', ... })
-  → EntityUpdateSystem applies to ECS world
-  → FrameInvalidator coalesces
-  → publish('frame_invalidated')
-  → React re-renders
-```
-
-### Rendering
-
-The `ReactSkiaAdapter` subscribes to frame invalidation events, pulls a view model from `RenderStateSystem`, and renders shapes to a Skia canvas. UI overlays are real React components rendered in a layer above the canvas — drag, resize, compose them like any React tree.
 
 ## Server Integration
 
@@ -123,20 +237,23 @@ Loom's data flow is designed for server-authoritative games:
 └─────────┘                          └──────────┘
 ```
 
-The client sends validated intents over WebSocket. The server owns the game state, ticks the simulation, and sends state deltas back. The client just renders whatever it receives — it can't cheat because it doesn't run game logic.
+The client sends validated intents over WebSocket. The server owns the game state, ticks the simulation, and sends state deltas back. The client just renders whatever it receives.
 
-```typescript
-// Client: send a direction change
-ws.send(JSON.stringify({ type: 'direction', direction: 'up' }));
+## Architectural Notes
 
-// Server: sends state every tick
-// { type: 'state', entities: [...], score: 5, status: 'alive' }
-```
+1.  **Unidirectional Data Flow:** Both flows adhere to a strict unidirectional data flow (`Event -> System -> State Change -> Render`), which makes the application state predictable and easier to debug.
+
+2.  **State Synchronization:** The `MockServer` and `RemoteApplySystem` provide a basic framework for synchronizing state from an external source. For a real-world application, this would need to be expanded with more robust error handling, conflict resolution, and interpolation for smooth rendering of remote entities.
+
+3.  **Performance Optimizations:**
+    - **Component Queries:** `bitecs` offers highly optimized queries. We should ensure all systems leverage these to their full potential.
+    - **Memory Layout:** For performance-critical components, consider the memory layout and access patterns to minimize cache misses.
+    - **System Parallelization:** While not yet implemented, the ECS architecture is well-suited for parallelization. Systems that operate on disjoint sets of components could be run in parallel using web workers.
 
 ## Quick Start
 
 ```typescript
-import { Engine } from '@loom/engine';
+import { EngineComponent as Engine } from '@loom/engine';
 
 const scene = {
   initialCameras: [{
